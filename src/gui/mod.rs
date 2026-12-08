@@ -3,7 +3,9 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, St
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+mod polling_monitor;
 mod worker;
+use polling_monitor::{PollingRateMonitor, PollingReading};
 use worker::{start_worker, AppInitState, WorkerRequest, WorkerResponse};
 
 // ============================================================================
@@ -13,6 +15,7 @@ const COLOR_BG_MAIN: Color32 = Color32::from_rgb(0x09, 0x0C, 0x11);
 const COLOR_BG_CARD: Color32 = Color32::from_rgb(0x11, 0x18, 0x20);
 const COLOR_BG_SECONDARY: Color32 = Color32::from_rgb(0x0B, 0x10, 0x16);
 const COLOR_BG_ELEMENT: Color32 = Color32::from_rgb(0x17, 0x1E, 0x28);
+const COLOR_BG_POPUP: Color32 = Color32::from_rgb(0x13, 0x1A, 0x22);
 const COLOR_BG_TELEMETRY: Color32 = Color32::from_rgb(0x11, 0x16, 0x1D);
 
 const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
@@ -276,6 +279,53 @@ pub(crate) fn active_dpi_display_info(
             false,
         )
     }
+}
+
+pub(crate) fn polling_rate_display_info(
+    reading: Option<PollingReading>,
+    is_connected: bool,
+) -> (String, Color32, String) {
+    if !is_connected {
+        (
+            "-- Hz".to_string(),
+            COLOR_TEXT_MUTED,
+            "Device disconnected".to_string(),
+        )
+    } else if let Some(r) = reading {
+        if r.is_stale {
+            (
+                format!("{} Hz", r.hz),
+                COLOR_TEXT_MUTED,
+                format!(
+                    "Last measured polling rate: {} Hz (no recent movement)\nUpdates every 5s during active mouse movement",
+                    r.hz
+                ),
+            )
+        } else {
+            (
+                format!("{} Hz", r.hz),
+                COLOR_TEXT_PRIMARY,
+                format!(
+                    "Measured polling rate: {} Hz\n5s average during active mouse movement",
+                    r.hz
+                ),
+            )
+        }
+    } else {
+        (
+            "-- Hz".to_string(),
+            COLOR_TEXT_MUTED,
+            "Measured polling rate: waiting for movement\nUpdates every 5s during active mouse movement".to_string(),
+        )
+    }
+}
+
+fn draw_telemetry_separator(ui: &mut egui::Ui) {
+    let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [sep_rect.min, Pos2::new(sep_rect.min.x, sep_rect.max.y)],
+        Stroke::new(1.0, COLOR_BORDER_TELEMETRY),
+    );
 }
 
 fn draw_battery_badge(painter: &egui::Painter, min: Pos2, percent: Option<u8>, color: Color32) {
@@ -870,7 +920,7 @@ fn custom_button_dropdown(
                 popup_ui.painter().rect(
                     popup_rect,
                     CornerRadius::same(8),
-                    Color32::from_rgb(0x13, 0x1A, 0x22),
+                    COLOR_BG_POPUP,
                     Stroke::new(1.0, COLOR_BORDER_CONTROL),
                     StrokeKind::Inside,
                 );
@@ -1007,6 +1057,7 @@ fn query_screen_bounds(_frame: &eframe::Frame) -> Option<ScreenBounds> {
 pub struct App {
     tx_req: Sender<WorkerRequest>,
     rx_resp: Receiver<WorkerResponse>,
+    polling_monitor: PollingRateMonitor,
     config: MouseConfig,
     saved_config: MouseConfig,
     battery: Option<BatteryStatus>,
@@ -1022,37 +1073,46 @@ pub struct App {
     pub open_dropdown: Option<usize>,
 }
 
+fn configure_visuals(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = COLOR_BG_MAIN;
+    visuals.window_fill = COLOR_BG_POPUP;
+    visuals.window_stroke = Stroke::new(1.0, COLOR_BORDER_CONTROL);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.faint_bg_color = COLOR_BG_CARD;
+    visuals.extreme_bg_color = COLOR_BG_SECONDARY;
+
+    visuals.widgets.noninteractive.bg_fill = COLOR_BG_CARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, COLOR_BORDER_CARD);
+    visuals.widgets.noninteractive.fg_stroke.color = COLOR_TEXT_PRIMARY;
+
+    visuals.widgets.inactive.bg_fill = COLOR_BG_ELEMENT;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, COLOR_BORDER_CONTROL);
+    visuals.widgets.inactive.fg_stroke.color = COLOR_TEXT_SECONDARY;
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x20, 0x28, 0x34);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_BORDER_HOVER);
+    visuals.widgets.hovered.fg_stroke.color = COLOR_TEXT_PRIMARY;
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.active.bg_fill = COLOR_ACCENT;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, COLOR_ACCENT);
+    visuals.widgets.active.fg_stroke.color = COLOR_TEXT_ON_ACCENT;
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+
+    visuals.selection.bg_fill = COLOR_ACTIVE_BG;
+    visuals.selection.stroke = Stroke::new(1.0, COLOR_ACTIVE_BORDER);
+
+    // Lock egui to dark mode so Windows light theme does not revert tooltips to light visuals.
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, init: AppInitState) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = COLOR_BG_MAIN;
-        visuals.window_fill = COLOR_BG_MAIN;
-        visuals.faint_bg_color = COLOR_BG_CARD;
-        visuals.extreme_bg_color = COLOR_BG_SECONDARY;
-
-        visuals.widgets.noninteractive.bg_fill = COLOR_BG_CARD;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, COLOR_BORDER_CARD);
-        visuals.widgets.noninteractive.fg_stroke.color = COLOR_TEXT_PRIMARY;
-
-        visuals.widgets.inactive.bg_fill = COLOR_BG_ELEMENT;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, COLOR_BORDER_CONTROL);
-        visuals.widgets.inactive.fg_stroke.color = COLOR_TEXT_SECONDARY;
-        visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x20, 0x28, 0x34);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_BORDER_HOVER);
-        visuals.widgets.hovered.fg_stroke.color = COLOR_TEXT_PRIMARY;
-        visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-
-        visuals.widgets.active.bg_fill = COLOR_ACCENT;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, COLOR_ACCENT);
-        visuals.widgets.active.fg_stroke.color = COLOR_TEXT_ON_ACCENT;
-        visuals.widgets.active.corner_radius = CornerRadius::same(6);
-
-        visuals.selection.bg_fill = COLOR_ACTIVE_BG;
-        visuals.selection.stroke = Stroke::new(1.0, COLOR_ACTIVE_BORDER);
-
-        cc.egui_ctx.set_visuals(visuals);
+        configure_visuals(&cc.egui_ctx);
 
         setup_fonts(&cc.egui_ctx);
 
@@ -1065,6 +1125,7 @@ impl App {
             None
         };
         start_worker(tx_resp, rx_req, init.mouse, initial_stage);
+        let polling_monitor = PollingRateMonitor::start(cc.egui_ctx.clone());
 
         let saved_config = init.config.clone();
         let status_msg = if init.is_connected {
@@ -1078,6 +1139,7 @@ impl App {
         Self {
             tx_req,
             rx_resp,
+            polling_monitor,
             config: init.config,
             saved_config,
             battery: init.battery,
@@ -1157,6 +1219,12 @@ impl App {
                 if !has_user_btn_edits {
                     self.button_mappings = button_mappings;
                 }
+                if !self.is_connected
+                    || is_wireless != self.is_wireless
+                    || config.report_rate != self.saved_config.report_rate
+                {
+                    self.polling_monitor.reset();
+                }
                 self.saved_button_mappings = button_mappings;
                 self.saved_config = config;
                 self.battery = battery;
@@ -1175,6 +1243,12 @@ impl App {
                 is_wireless,
                 button_mappings,
             } => {
+                if !self.is_connected
+                    || config.report_rate != self.saved_config.report_rate
+                    || is_wireless != self.is_wireless
+                {
+                    self.polling_monitor.reset();
+                }
                 self.config = config.clone();
                 self.saved_config = config;
                 self.button_mappings = button_mappings;
@@ -1207,6 +1281,9 @@ impl App {
                 config: saved_cfg,
                 button_mappings: saved_btns,
             } => {
+                if saved_cfg.report_rate != self.saved_config.report_rate {
+                    self.polling_monitor.reset();
+                }
                 self.saved_config = saved_cfg;
                 if let Some(btns) = saved_btns {
                     self.saved_button_mappings = btns;
@@ -1231,6 +1308,7 @@ impl App {
             WorkerResponse::Disconnected(err) => {
                 self.is_connected = false;
                 self.battery = None;
+                self.polling_monitor.reset();
                 if let Some((ref msg, _)) = self.status_msg {
                     if !msg.starts_with("Save error") {
                         self.set_status(&format!("Disconnected: {err}"));
@@ -1618,15 +1696,41 @@ impl App {
                                             ui.add_space(8.0);
 
                                             // 3. Separator
-                                            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), egui::Sense::hover());
-                                            ui.painter().line_segment(
-                                                [sep_rect.min, Pos2::new(sep_rect.min.x, sep_rect.max.y)],
-                                                Stroke::new(1.0, COLOR_BORDER_TELEMETRY),
+                                            draw_telemetry_separator(ui);
+
+                                            ui.add_space(8.0);
+
+                                            // 4. Measured polling rate (fixed-width slot avoids layout jitter)
+                                            let reading = self.polling_monitor.current_reading();
+                                            let (hz_str, hz_color, hz_tooltip) =
+                                                polling_rate_display_info(reading, self.is_connected);
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(60.0, 18.0),
+                                                egui::Layout::centered_and_justified(
+                                                    egui::Direction::LeftToRight,
+                                                ),
+                                                |slot_ui| {
+                                                    slot_ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(&hz_str)
+                                                                    .font(font_control_text())
+                                                                    .color(hz_color),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        )
+                                                        .on_hover_text(&hz_tooltip);
+                                                },
                                             );
 
                                             ui.add_space(8.0);
 
-                                            // 4. Mode text
+                                            // 5. Separator
+                                            draw_telemetry_separator(ui);
+
+                                            ui.add_space(8.0);
+
+                                            // 6. Mode text
                                             let mode_str = if !self.is_connected {
                                                 "Disconnected"
                                             } else if self.is_wireless {
@@ -1642,7 +1746,7 @@ impl App {
 
                                             ui.add_space(6.0);
 
-                                            // 5. Wireless icon
+                                            // 7. Wireless icon
                                             let (wifi_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
                                             draw_wireless_icon(
                                                 ui.painter(),
@@ -1652,7 +1756,7 @@ impl App {
 
                                             ui.add_space(6.0);
 
-                                            // 6. Connection status dot (leftmost)
+                                            // 8. Connection status dot (leftmost)
                                             let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), egui::Sense::hover());
                                             let c = dot_rect.center();
                                             let dot_color = if self.is_connected {
@@ -2522,6 +2626,7 @@ mod tests {
         App {
             tx_req,
             rx_resp,
+            polling_monitor: PollingRateMonitor::disabled(),
             config,
             saved_config,
             battery: None,
@@ -3612,5 +3717,133 @@ mod tests {
             });
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn test_polling_rate_display_info() {
+        let (txt, color, tip) = polling_rate_display_info(None, false);
+        assert_eq!(txt, "-- Hz");
+        assert_eq!(color, COLOR_TEXT_MUTED);
+        assert!(tip.contains("disconnected"), "tip: {tip}");
+
+        let (txt, color, tip) = polling_rate_display_info(None, true);
+        assert_eq!(txt, "-- Hz");
+        assert_eq!(color, COLOR_TEXT_MUTED);
+        assert!(tip.contains("5s"), "tip: {tip}");
+
+        let fresh = PollingReading {
+            hz: 998,
+            is_stale: false,
+        };
+        let (txt, color, tip) = polling_rate_display_info(Some(fresh), true);
+        assert_eq!(txt, "998 Hz");
+        assert_eq!(color, COLOR_TEXT_PRIMARY);
+        assert!(tip.contains("998 Hz"), "tip: {tip}");
+
+        let stale = PollingReading {
+            hz: 998,
+            is_stale: true,
+        };
+        let (txt, color, tip) = polling_rate_display_info(Some(stale), true);
+        assert_eq!(txt, "998 Hz");
+        assert_eq!(color, COLOR_TEXT_MUTED);
+        assert!(tip.contains("no recent movement"), "tip: {tip}");
+    }
+
+    #[test]
+    fn test_polling_monitor_resets_on_rate_change_and_disconnect() {
+        let mut app = create_test_app();
+        let sample = PollingReading {
+            hz: 998,
+            is_stale: false,
+        };
+        app.polling_monitor.set_test_reading(Some(sample));
+
+        // Applying config with unchanged report_rate keeps the current reading
+        app.on_worker_response(WorkerResponse::ApplySuccess {
+            config: app.saved_config.clone(),
+            button_mappings: None,
+        });
+        assert_eq!(app.polling_monitor.current_reading(), Some(sample));
+
+        // Applying config with a changed report_rate resets the reading
+        let mut new_cfg = app.saved_config.clone();
+        new_cfg.report_rate = PollingRate::Hz500;
+        app.on_worker_response(WorkerResponse::ApplySuccess {
+            config: new_cfg,
+            button_mappings: None,
+        });
+        assert_eq!(app.polling_monitor.current_reading(), None);
+
+        // Disconnecting resets the reading
+        app.polling_monitor.set_test_reading(Some(sample));
+        app.on_worker_response(WorkerResponse::Disconnected("USB unplugged".into()));
+        assert!(!app.is_connected);
+        assert_eq!(app.polling_monitor.current_reading(), None);
+
+        // Reloading while disconnected (returning to connected) also resets any reading
+        app.polling_monitor.set_test_reading(Some(sample));
+        app.on_worker_response(WorkerResponse::Reloaded {
+            config: app.saved_config.clone(),
+            battery: None,
+            is_wireless: app.is_wireless,
+            button_mappings: app.saved_button_mappings,
+        });
+        assert!(app.is_connected);
+        assert_eq!(app.polling_monitor.current_reading(), None);
+    }
+
+    #[test]
+    fn test_polling_rate_slot_width_fits_8000_hz_single_line() {
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(680.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let mut measured_size = Vec2::ZERO;
+        let mut out = ctx.run_ui(raw_input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let galley = ui.painter().layout_no_wrap(
+                    "8000 Hz".to_string(),
+                    font_control_text(),
+                    COLOR_TEXT_PRIMARY,
+                );
+                measured_size = galley.size();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(
+            measured_size.x <= 60.0,
+            "8000 Hz width {} exceeded 60.0 slot",
+            measured_size.x
+        );
+        assert!(
+            measured_size.y <= 18.0,
+            "8000 Hz height {} exceeded 18.0 slot",
+            measured_size.y
+        );
+    }
+
+    #[test]
+    fn test_configure_visuals_forces_dark_popup_theme() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Light);
+        configure_visuals(&ctx);
+
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        let style = ctx.global_style();
+        assert_eq!(style.visuals.window_fill(), COLOR_BG_POPUP);
+        assert_eq!(
+            style.visuals.window_stroke(),
+            Stroke::new(1.0, COLOR_BORDER_CONTROL)
+        );
+        assert_eq!(
+            style.visuals.widgets.noninteractive.fg_stroke.color,
+            COLOR_TEXT_PRIMARY
+        );
     }
 }
