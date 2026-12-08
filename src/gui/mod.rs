@@ -1962,6 +1962,7 @@ impl App {
                                                             .color(COLOR_TEXT_PRIMARY),
                                                     );
                                                     if wired_locked {
+                                                        ui.add_space(8.0);
                                                         ui.label(
                                                             RichText::new("Fixed in wired mode")
                                                                 .font(font_small_caption())
