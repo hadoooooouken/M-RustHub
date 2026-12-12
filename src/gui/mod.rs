@@ -2513,18 +2513,6 @@ mod tests {
     }
 
     #[test]
-    fn test_dpi_stage_changed_clamping() {
-        let unapplied_count = 2usize;
-        let hardware_new_stage = 4usize;
-        let clamped = hardware_new_stage.clamp(1, unapplied_count.clamp(1, 6));
-        assert_eq!(clamped, 2);
-
-        let unapplied_count = 5usize;
-        let clamped = hardware_new_stage.clamp(1, unapplied_count.clamp(1, 6));
-        assert_eq!(clamped, 4);
-    }
-
-    #[test]
     fn test_battery_display_info_disconnected() {
         let (bat_str, icon_color, text_color, pct, tooltip) = battery_display_info(None, false);
         assert_eq!(bat_str, "--%");

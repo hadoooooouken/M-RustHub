@@ -423,7 +423,7 @@ mod win32 {
                         });
                     }
                 }
-                0
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_INPUT_DEVICE_CHANGE => {
                 let key = lparam as usize;
