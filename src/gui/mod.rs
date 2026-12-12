@@ -1119,12 +1119,7 @@ impl App {
         let (tx_req, rx_req) = channel();
         let (tx_resp, rx_resp) = channel();
 
-        let initial_stage = if init.is_connected {
-            Some(init.config.active_dpi_stage)
-        } else {
-            None
-        };
-        start_worker(tx_resp, rx_req, init.mouse, initial_stage);
+        start_worker(tx_resp, rx_req, init.mouse);
         let polling_monitor = PollingRateMonitor::start(cc.egui_ctx.clone());
 
         let saved_config = init.config.clone();
@@ -1268,14 +1263,6 @@ impl App {
                 self.is_wireless = is_wireless;
                 self.is_connected = true;
                 false
-            }
-            WorkerResponse::DpiStageChanged(new_stage) => {
-                // Hardware active stage changed via physical button on bottom of mouse
-                let saved_count = self.saved_config.dpi_stages_count.clamp(1, 6);
-                self.saved_config.active_dpi_stage = new_stage.clamp(1, saved_count);
-                let count = self.config.dpi_stages_count.clamp(1, 6);
-                self.config.active_dpi_stage = new_stage.clamp(1, count);
-                true
             }
             WorkerResponse::ApplySuccess {
                 config: saved_cfg,

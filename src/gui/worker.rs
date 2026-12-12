@@ -28,7 +28,6 @@ pub(super) enum WorkerResponse {
         battery: Option<BatteryStatus>,
         is_wireless: bool,
     },
-    DpiStageChanged(usize),
     ApplySuccess {
         config: MouseConfig,
         button_mappings: Option<[ButtonAction; 5]>,
@@ -133,10 +132,8 @@ fn try_connect() -> Result<Connection, ConnectError> {
 struct Worker {
     tx: Sender<WorkerResponse>,
     mouse: Option<MchoseMouse>,
-    last_known_stage: Option<usize>,
     consecutive_poll_errors: u32,
     last_battery_poll: Instant,
-    last_stage_poll: Instant,
     last_reconnect_poll: Instant,
 }
 
@@ -144,23 +141,19 @@ pub(super) fn start_worker(
     tx_resp: Sender<WorkerResponse>,
     rx_req: Receiver<WorkerRequest>,
     initial_mouse: Option<MchoseMouse>,
-    initial_stage: Option<usize>,
 ) {
     std::thread::spawn(move || {
         let now = Instant::now();
-        // Without a mouse at startup the first reconnect attempt runs right away
         let last_reconnect_poll = if initial_mouse.is_none() {
-            now.checked_sub(Duration::from_secs(10)).unwrap_or(now)
+            now.checked_sub(Duration::from_secs(3)).unwrap_or(now)
         } else {
             now
         };
         let mut worker = Worker {
             tx: tx_resp,
             mouse: initial_mouse,
-            last_known_stage: initial_stage,
             consecutive_poll_errors: 0,
             last_battery_poll: now,
-            last_stage_poll: now,
             last_reconnect_poll,
         };
 
@@ -180,10 +173,9 @@ impl Worker {
         let _ = self.tx.send(resp);
     }
 
-    /// Makes `mouse` the active handle with a known DPI stage
-    fn attach(&mut self, mouse: MchoseMouse, stage: usize) {
-        self.last_known_stage = Some(stage);
+    fn attach(&mut self, mouse: MchoseMouse) {
         self.consecutive_poll_errors = 0;
+        self.last_battery_poll = Instant::now();
         self.mouse = Some(mouse);
     }
 
@@ -213,7 +205,7 @@ impl Worker {
         match result {
             Ok(conn) => {
                 let is_wireless = conn.mouse.info.is_wireless;
-                self.attach(conn.mouse, conn.config.active_dpi_stage);
+                self.attach(conn.mouse);
                 self.send(WorkerResponse::Reloaded {
                     config: conn.config,
                     battery: conn.battery,
@@ -244,8 +236,7 @@ impl Worker {
 
         match result {
             Ok(()) => {
-                let norm_count = cfg.dpi_stages_count.clamp(1, 6);
-                self.attach(m, cfg.active_dpi_stage.clamp(1, norm_count));
+                self.attach(m);
                 self.send(WorkerResponse::ApplySuccess {
                     config: cfg,
                     button_mappings: btn_mappings,
@@ -257,7 +248,7 @@ impl Worker {
                 // Stay connected if a fresh handle can still read the mouse
                 match MchoseMouse::open().map_err(ConnectError::from).and_then(ensure_online) {
                     Ok(m2) => match m2.get_config() {
-                        Ok(cfg2) => self.attach(m2, cfg2.active_dpi_stage),
+                        Ok(_) => self.attach(m2),
                         Err(_) => self.detach("Mouse offline".into()),
                     },
                     Err(e2) => self.detach(e2.to_string()),
@@ -267,11 +258,13 @@ impl Worker {
     }
 
     fn poll(&mut self) {
-        if self.mouse.is_none() && self.last_reconnect_poll.elapsed() >= Duration::from_millis(500) {
+        if self.mouse.is_none()
+            && self.last_reconnect_poll.elapsed() >= Duration::from_millis(2500)
+        {
             self.last_reconnect_poll = Instant::now();
             if let Ok(conn) = try_connect() {
                 let is_wireless = conn.mouse.info.is_wireless;
-                self.attach(conn.mouse, conn.config.active_dpi_stage);
+                self.attach(conn.mouse);
                 self.send(WorkerResponse::Connected {
                     config: conn.config,
                     battery: conn.battery,
@@ -284,52 +277,46 @@ impl Worker {
         let Some(m) = self.mouse.take() else {
             return;
         };
-        let mut mouse_ok = true;
+        if self.last_battery_poll.elapsed() < Duration::from_secs(5) {
+            self.mouse = Some(m);
+            return;
+        }
 
-        // Fast check online status (1-2ms) before attempting any heavy queries
+        self.last_battery_poll = Instant::now();
         if m.info.is_wireless {
             match m.get_online_status() {
                 Ok(true) => {}
-                Ok(false) => mouse_ok = false,
-                Err(_) => mouse_ok = self.poll_error(),
-            }
-        }
-
-        // 1. Fast poll for active DPI stage (~200ms) to detect physical mouse button presses
-        if mouse_ok && self.last_stage_poll.elapsed() >= Duration::from_millis(200) {
-            self.last_stage_poll = Instant::now();
-            match m.get_config() {
-                Ok(cfg) => {
-                    self.consecutive_poll_errors = 0;
-                    if Some(cfg.active_dpi_stage) != self.last_known_stage {
-                        self.last_known_stage = Some(cfg.active_dpi_stage);
-                        self.send(WorkerResponse::DpiStageChanged(cfg.active_dpi_stage));
-                    }
+                Ok(false) => {
+                    drop(m);
+                    self.detach("Mouse offline".into());
+                    return;
                 }
-                Err(_) => mouse_ok = self.poll_error(),
-            }
-        }
-
-        // 2. Slow poll for battery & wireless telemetry (every 5s)
-        if mouse_ok && self.last_battery_poll.elapsed() >= Duration::from_secs(5) {
-            self.last_battery_poll = Instant::now();
-            match m.get_battery() {
-                Ok(bat) => {
-                    self.consecutive_poll_errors = 0;
-                    self.send(WorkerResponse::Telemetry {
-                        battery: Some(bat),
-                        is_wireless: m.info.is_wireless,
-                    });
+                Err(_) if self.poll_error() => {
+                    self.mouse = Some(m);
+                    return;
                 }
-                Err(_) => mouse_ok = self.poll_error(),
+                Err(_) => {
+                    drop(m);
+                    self.detach("Mouse offline".into());
+                    return;
+                }
             }
         }
 
-        if mouse_ok {
-            self.mouse = Some(m);
-        } else {
-            drop(m);
-            self.detach("Mouse offline".into());
+        match m.get_battery() {
+            Ok(bat) => {
+                self.consecutive_poll_errors = 0;
+                self.send(WorkerResponse::Telemetry {
+                    battery: Some(bat),
+                    is_wireless: m.info.is_wireless,
+                });
+                self.mouse = Some(m);
+            }
+            Err(_) if self.poll_error() => self.mouse = Some(m),
+            Err(_) => {
+                drop(m);
+                self.detach("Mouse offline".into());
+            }
         }
     }
 }
