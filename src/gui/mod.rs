@@ -48,12 +48,12 @@ const COLOR_SLIDER_TRACK: Color32 = Color32::from_rgb(0x23, 0x2D, 0x3A);
 const COLOR_SLIDER_KNOB: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 
 const STAGE_COLORS: [Color32; 6] = [
-    Color32::from_rgb(0x38, 0xBD, 0xF8), // Stage 1: Cyan (#38BDF8)
-    Color32::from_rgb(0x8B, 0x5C, 0xF6), // Stage 2: Purple (#8B5CF6)
-    Color32::from_rgb(0xA7, 0x8B, 0xFA), // Stage 3: Indigo (#A78BFA)
-    Color32::from_rgb(0xF5, 0x9E, 0x0B), // Stage 4: Amber (#F59E0B)
-    Color32::from_rgb(0xD9, 0x46, 0xEF), // Stage 5: Magenta (#D946EF)
-    Color32::from_rgb(0x22, 0xD3, 0xEE), // Stage 6: Bright Teal (#22D3EE)
+    Color32::from_rgb(0xEF, 0x44, 0x44), // Stage 1: Red
+    Color32::from_rgb(0x3B, 0x82, 0xF6), // Stage 2: Blue
+    Color32::from_rgb(0x22, 0xC5, 0x5E), // Stage 3: Green
+    Color32::from_rgb(0xA3, 0xE6, 0x35), // Stage 4: Yellow-green
+    Color32::from_rgb(0x06, 0xB6, 0xD4), // Stage 5: Cyan
+    Color32::from_rgb(0xD9, 0x46, 0xEF), // Stage 6: Magenta-pink
 ];
 
 // ============================================================================
